@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "video-edit": {
+      "command": "C:\\Silas Coding\\2026 coding\\big3\\videoediting-mcp-server\\.venv\\Scripts\\python.exe",
+      "args": ["-m", "videoedit_mcp"],
+      "env": {
+        "VIDEOEDIT_OUTPUT_DIR": "C:\\Silas Coding\\2026 coding\\big3\\videoediting-mcp-server\\outputs"
+      }
+    }
+  }
+}
