@@ -22,9 +22,11 @@ from videoedit_mcp.analyze import (
 from videoedit_mcp.edit import (
     burn_captions,
     change_speed,
+    clip_section,
     concat_media,
     extract_audio,
     extract_frame,
+    fade_video,
     make_proxy,
     normalize_loudness,
     remove_silence,
@@ -52,9 +54,12 @@ Workflow:
    path; proxy times match it.
 3. Prefer analyze_timeline once. It decodes audio once and video once.
 4. Propose an edit decision list and show the in and out points before rendering.
-5. render_edl performs the cut. remove_silence is the automatic version that
-   drops quiet gaps and keeps a short pad so word edges survive.
-6. Report the output path and duration.
+5. render_edl performs the cut. Pass transition when kept ranges should blend.
+   remove_silence is the automatic version that drops quiet gaps and keeps a
+   short pad so word edges survive.
+6. clip_section copies one moment. concat_media joins finished files, with an
+   optional transition. fade_video fades a single clip in or out.
+7. Report the output path and duration.
 
 Silence detection is for speech gaps. Onset detection is a beat tracker for
 music. A null tempo means the audio has no stable pulse.
@@ -224,10 +229,17 @@ def render_edl_tool(
     fade_sec: Annotated[float, Field(description="Audio fade at each segment edge, in seconds, to avoid clicks.", ge=0, le=0.2)] = 0.01,
     normalize_audio: Annotated[bool, Field(description="Apply two-pass EBU R128 loudness normalization after the cut.")] = False,
     target_lufs: Annotated[float, Field(description="Integrated loudness target when normalize_audio is set.", ge=-30, le=-8)] = -16,
+    transition: Annotated[
+        str,
+        Field(
+            description="Blend between ranges: none, fade, dissolve, fadeblack, fadewhite, wipeleft, wiperight, slideleft, or slideright."
+        ),
+    ] = "none",
+    transition_sec: Annotated[float, Field(description="Blend length in seconds. Each range must be longer.", ge=0.1, le=2)] = 0.5,
 ) -> dict[str, Any]:
     """Render an edit decision list: keep each source range, in order, at its playback speed.
 
-    Pitch is preserved when speed is not 1. The source file is left untouched.
+    Pitch is preserved when speed is not 1. transition none keeps hard cuts. The source file is left untouched.
     """
 
     return render_edl(
@@ -237,6 +249,8 @@ def render_edl_tool(
         fade_sec=fade_sec,
         normalize_audio=normalize_audio,
         target_lufs=target_lufs,
+        transition=transition,
+        transition_sec=transition_sec,
     )
 
 
@@ -278,6 +292,19 @@ def trim_tool(
     return trim(path, start, end, output=output)
 
 
+@mcp.tool(name="clip_section")
+def clip_section_tool(
+    path: str,
+    start: Annotated[float, Field(description="In-point in seconds.", ge=0)],
+    end: Annotated[float | None, Field(description="Out-point in seconds. Pass this or duration.")] = None,
+    duration: Annotated[float | None, Field(description="Length to keep, in seconds. Pass this or end.", gt=0)] = None,
+    output: Annotated[str | None, Field(description="Output path. A new file is chosen when omitted.")] = None,
+) -> dict[str, Any]:
+    """Copy one short section into its own file. Pass end or duration."""
+
+    return clip_section(path, start, end=end, duration=duration, output=output)
+
+
 @mcp.tool(name="change_speed")
 def change_speed_tool(
     path: str,
@@ -293,13 +320,34 @@ def change_speed_tool(
 def concat_media_tool(
     paths: Annotated[list[str], Field(description="Files to join, in order. At least two.")],
     output: Annotated[str | None, Field(description="Output path. A new file is chosen when omitted.")] = None,
+    transition: Annotated[
+        str,
+        Field(
+            description="Blend between files: none, fade, dissolve, fadeblack, fadewhite, wipeleft, wiperight, slideleft, or slideright."
+        ),
+    ] = "none",
+    transition_sec: Annotated[float, Field(description="Blend length in seconds. Each file must be longer.", ge=0.1, le=2)] = 0.5,
 ) -> dict[str, Any]:
     """Join files in order into one new file.
 
     Every input needs video, or every input needs to be audio-only. Audio must be present on all of them or on none.
+    transition none is a hard cut. Other values blend the picture and the audio.
     """
 
-    return concat_media(paths, output=output)
+    return concat_media(paths, output=output, transition=transition, transition_sec=transition_sec)
+
+
+@mcp.tool(name="fade_video")
+def fade_video_tool(
+    path: str,
+    fade_in: Annotated[float, Field(description="Fade-in length in seconds.", ge=0)] = 0,
+    fade_out: Annotated[float, Field(description="Fade-out length in seconds.", ge=0)] = 0,
+    color: Annotated[str, Field(description="black or white.")] = "black",
+    output: Annotated[str | None, Field(description="Output path. A new file is chosen when omitted.")] = None,
+) -> dict[str, Any]:
+    """Fade one clip in, out, or both. Audio fades with the picture."""
+
+    return fade_video(path, fade_in=fade_in, fade_out=fade_out, color=color, output=output)
 
 
 @mcp.tool(name="extract_audio")

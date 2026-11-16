@@ -1,0 +1,11 @@
+{
+  "source": "path/to/source.mp4",
+  "segments": [
+    {"start": 1.2, "end": 18.4, "speed": 1},
+    {"start": 22.0, "end": 40.5, "speed": 1}
+  ],
+  "normalize_audio": false,
+  "transition": "none",
+  "transition_sec": 0.5,
+  "output": "path/to/output.mp4"
+}

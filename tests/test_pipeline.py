@@ -6,7 +6,9 @@ from videoedit_mcp.analyze import analyze_timeline
 from videoedit_mcp.edit import (
     burn_captions,
     change_speed,
+    clip_section,
     concat_media,
+    fade_video,
     normalize_loudness,
     remove_silence,
     render_edl,
@@ -109,3 +111,22 @@ def test_trim_concat_captions_and_loudness(sample_clip: Path, outputs: Path):
     normalized = normalize_loudness(str(sample_clip))
     assert normalized["measured_lufs"] not in {None, "-inf"}
     assert Path(normalized["output"]).is_file()
+
+
+def test_clip_fade_and_crossfade(sample_clip: Path, outputs: Path):
+    moment = clip_section(str(sample_clip), 0.2, duration=1.2)
+    assert moment["duration_sec"] == pytest.approx(1.2, abs=0.25)
+    faded = fade_video(moment["output"], fade_in=0.2, fade_out=0.2)
+    assert Path(faded["output"]).stat().st_size > 1000
+    head = trim(str(sample_clip), 0.0, 2.0)
+    tail = trim(str(sample_clip), 2.0, 4.0)
+    blended = concat_media([head["output"], tail["output"]], transition="fade", transition_sec=0.5)
+    assert blended["duration_sec"] == pytest.approx(3.5, abs=0.4)
+    assert blended["transition"] == "fade"
+    planned = render_edl(
+        str(sample_clip),
+        [EditSegment(start=0.0, end=2.0), EditSegment(start=2.0, end=4.0)],
+        transition="dissolve",
+        transition_sec=0.4,
+    )
+    assert planned["duration_sec"] == pytest.approx(3.6, abs=0.45)

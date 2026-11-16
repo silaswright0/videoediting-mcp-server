@@ -20,6 +20,16 @@ from videoedit_mcp.paths import allocate_output, resolve_input
 log = logging.getLogger("videoedit")
 
 _LOUDNESS_JSON = re.compile(r"\{\s*\"input_i\"\s*:.*?\}", re.DOTALL)
+TRANSITIONS = {
+    "fade",
+    "dissolve",
+    "fadeblack",
+    "fadewhite",
+    "wipeleft",
+    "wiperight",
+    "slideleft",
+    "slideright",
+}
 
 
 def atempo_chain(speed: float) -> str:
@@ -173,6 +183,77 @@ def concat_parts(parts: list[Path], dest: Path) -> None:
         list_path.unlink(missing_ok=True)
 
 
+def crossfade_parts(parts: list[Path], dest: Path, kind: str, duration: float, has_audio: bool) -> None:
+    """Blend clips with FFmpeg xfade. Each clip must outlast the blend."""
+
+    if kind not in TRANSITIONS:
+        names = ", ".join(sorted(TRANSITIONS))
+        raise MediaError(f"transition must be one of: {names}.")
+    if not 0.1 <= duration <= 2:
+        raise MediaError("transition_sec must be between 0.1 and 2 seconds.")
+    if len(parts) < 2:
+        concat_parts(parts, dest)
+        return
+    infos = [probe(part) for part in parts]
+    durations = [float(item["duration_sec"] or 0) for item in infos]
+    if any(item <= duration + 0.05 for item in durations):
+        raise MediaError("Each clip must be longer than the transition.")
+    width = int(infos[0]["width"] or 0)
+    height = int(infos[0]["height"] or 0)
+    if width < 2 or height < 2:
+        raise MediaError("A picture transition needs a video frame size.")
+    width -= width % 2
+    height -= height % 2
+    filters: list[str] = []
+    for index in range(len(parts)):
+        filters.append(
+            f"[{index}:v]scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p,setsar=1[v{index}]"
+        )
+        if has_audio:
+            filters.append(f"[{index}:a]aformat=sample_rates=48000:channel_layouts=stereo[a{index}]")
+    offset = durations[0] - duration
+    previous = "v0"
+    for index in range(1, len(parts)):
+        label = "vout" if index == len(parts) - 1 else f"vx{index}"
+        filters.append(
+            f"[{previous}][v{index}]xfade=transition={kind}:duration={duration:.3f}:offset={offset:.3f}[{label}]"
+        )
+        previous = label
+        offset += durations[index] - duration
+    if has_audio:
+        previous_audio = "a0"
+        for index in range(1, len(parts)):
+            label = "aout" if index == len(parts) - 1 else f"ax{index}"
+            filters.append(f"[{previous_audio}][a{index}]acrossfade=d={duration:.3f}[{label}]")
+            previous_audio = label
+    args = _ffmpeg_prefix() + ["-v", "error"]
+    for part in parts:
+        args += ["-i", str(part)]
+    args += ["-filter_complex", ";".join(filters), "-map", "[vout]"]
+    if has_audio:
+        args += ["-map", "[aout]", "-c:a", "aac", "-b:a", "160k"]
+    else:
+        args += ["-an"]
+    args += [
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "20",
+        "-pix_fmt",
+        "yuv420p",
+        "-movflags",
+        "+faststart",
+        str(dest),
+    ]
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        dest.unlink()
+    run_ffmpeg(args)
+
+
 def _measure_loudness(path: Path, target_i: float, target_tp: float, target_lra: float) -> dict:
     ffmpeg, _ = require_ffmpeg()
     completed = subprocess.run(
@@ -263,6 +344,8 @@ def _render_segments(
     fade_sec: float,
     normalize_audio: bool,
     target_lufs: float,
+    transition: str = "none",
+    transition_sec: float = 0.5,
 ) -> None:
     with tempfile.TemporaryDirectory(prefix="videoedit-") as temp_name:
         temp = Path(temp_name)
@@ -271,14 +354,17 @@ def _render_segments(
             part = temp / f"seg-{index:03d}.mp4"
             cut_segment(info["path"], start, end, part, speed=speed, fade_sec=fade_sec, info=info)
             parts.append(part)
+        joined = temp / "assembled.mp4" if normalize_audio else dest
+        if transition != "none" and len(parts) > 1:
+            if not info["has_video"]:
+                raise MediaError("A picture transition needs video in the source.")
+            crossfade_parts(parts, joined, transition, transition_sec, info["has_audio"])
+        else:
+            concat_parts(parts, joined)
         if normalize_audio:
             if not info["has_audio"]:
                 raise MediaError("normalize_audio was set, but the source has no audio stream.")
-            assembled = temp / "assembled.mp4"
-            concat_parts(parts, assembled)
-            loudness_normalize(assembled, dest, has_video=info["has_video"], target_i=target_lufs)
-        else:
-            concat_parts(parts, dest)
+            loudness_normalize(joined, dest, has_video=info["has_video"], target_i=target_lufs)
 
 
 def render_edl(
@@ -288,6 +374,8 @@ def render_edl(
     fade_sec: float = 0.01,
     normalize_audio: bool = False,
     target_lufs: float = -16.0,
+    transition: str = "none",
+    transition_sec: float = 0.5,
 ) -> dict:
     if not segments:
         raise MediaError("The edit decision list has no segments.")
@@ -308,13 +396,23 @@ def render_edl(
             }
         )
     dest = allocate_output(Path(info["path"]), "edl", ".mp4", output)
-    _render_segments(info, resolved, dest, fade_sec, normalize_audio, target_lufs)
+    _render_segments(
+        info,
+        resolved,
+        dest,
+        fade_sec,
+        normalize_audio,
+        target_lufs,
+        transition=transition,
+        transition_sec=transition_sec,
+    )
     return describe_output(
         dest,
         {
             "source": info["path"],
             "segments": echoed,
             "normalized_audio": normalize_audio,
+            "transition": transition,
         },
     )
 
@@ -400,7 +498,76 @@ def change_speed(source: str, speed: float, output: str | None = None) -> dict:
     return describe_output(dest, {"source": info["path"], "speed": speed})
 
 
-def concat_media(paths: list[str], output: str | None = None) -> dict:
+def clip_section(
+    source: str,
+    start: float,
+    end: float | None = None,
+    duration: float | None = None,
+    output: str | None = None,
+) -> dict:
+    """Copy one short range. Pass end or duration."""
+
+    if (end is None) == (duration is None):
+        raise MediaError("Pass end or duration, not both.")
+    if duration is not None and duration <= 0:
+        raise MediaError("duration must be greater than zero.")
+    out_point = end if end is not None else start + float(duration)
+    info = probe(source)
+    log.info("clip_section %s", info["path"])
+    dest = allocate_output(Path(info["path"]), "clip", ".mp4", output)
+    _render_segments(info, [(start, out_point, 1.0)], dest, fade_sec=0.0, normalize_audio=False, target_lufs=-16)
+    return describe_output(dest, {"source": info["path"], "start": start, "end": round(min(out_point, float(info["duration_sec"] or out_point)), 3)})
+
+
+def fade_video(
+    source: str,
+    fade_in: float = 0.0,
+    fade_out: float = 0.0,
+    color: str = "black",
+    output: str | None = None,
+) -> dict:
+    """Fade one clip in, out, or both. Audio follows the picture."""
+
+    if color not in {"black", "white"}:
+        raise MediaError("color must be black or white.")
+    if fade_in < 0 or fade_out < 0:
+        raise MediaError("Fade times cannot be negative.")
+    if fade_in == 0 and fade_out == 0:
+        raise MediaError("Pass fade_in, fade_out, or both.")
+    info = probe(source)
+    if not info["has_video"]:
+        raise MediaError("A fade needs a video stream.")
+    duration = float(info["duration_sec"] or 0)
+    if duration and (fade_in + fade_out) >= duration:
+        raise MediaError(f"The fades are longer than the {duration:.3f}s clip.")
+    log.info("fade_video %s", info["path"])
+    video = "format=yuv420p"
+    if fade_in:
+        video += f",fade=t=in:st=0:d={fade_in:.3f}:color={color}"
+    if fade_out:
+        video += f",fade=t=out:st={max(0.0, duration - fade_out):.3f}:d={fade_out:.3f}:color={color}"
+    dest = allocate_output(Path(info["path"]), "fade", ".mp4", output)
+    args = _ffmpeg_prefix() + ["-v", "error", "-i", info["path"], "-vf", video, "-c:v", "libx264", "-preset", "veryfast", "-crf", "20"]
+    if info["has_audio"]:
+        audio = "aformat=sample_rates=48000:channel_layouts=stereo"
+        if fade_in:
+            audio += f",afade=t=in:st=0:d={fade_in:.3f}"
+        if fade_out:
+            audio += f",afade=t=out:st={max(0.0, duration - fade_out):.3f}:d={fade_out:.3f}"
+        args += ["-af", audio, "-c:a", "aac", "-b:a", "160k"]
+    else:
+        args += ["-an"]
+    args += ["-movflags", "+faststart", str(dest)]
+    run_ffmpeg(args)
+    return describe_output(dest, {"source": info["path"], "fade_in": fade_in, "fade_out": fade_out, "color": color})
+
+
+def concat_media(
+    paths: list[str],
+    output: str | None = None,
+    transition: str = "none",
+    transition_sec: float = 0.5,
+) -> dict:
     if len(paths) < 2:
         raise MediaError("concat_media needs at least two files.")
     infos = [probe(path) for path in paths]
@@ -422,8 +589,13 @@ def concat_media(paths: list[str], output: str | None = None) -> dict:
             part = temp / f"part-{index:03d}.mp4"
             cut_segment(info["path"], 0.0, float(info["duration_sec"]), part, fade_sec=0.0, info=info)
             parts.append(part)
-        concat_parts(parts, dest)
-    return describe_output(dest, {"sources": [info["path"] for info in infos]})
+        if transition != "none":
+            if not all(item["has_video"] for item in infos):
+                raise MediaError("A picture transition needs video in every file.")
+            crossfade_parts(parts, dest, transition, transition_sec, all(item["has_audio"] for item in infos))
+        else:
+            concat_parts(parts, dest)
+    return describe_output(dest, {"sources": [info["path"] for info in infos], "transition": transition})
 
 
 def extract_audio(source: str, output: str | None = None, wav: bool = False) -> dict:

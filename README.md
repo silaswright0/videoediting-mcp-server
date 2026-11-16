@@ -27,7 +27,7 @@ Long files: `make_proxy` writes a 640px H.264 proxy. Analyze the proxy, then `re
 
 ## Tools
 
-`health` · `probe_media` · `analyze_timeline` · `detect_silence` · `detect_scenes` · `analyze_motion` · `detect_onsets` · `suggest_thumbnail` · `make_proxy` · `render_edl` · `remove_silence` · `trim` · `change_speed` · `concat_media` · `extract_audio` · `extract_frame` · `normalize_loudness` · `burn_captions`
+`health` · `probe_media` · `analyze_timeline` · `detect_silence` · `detect_scenes` · `analyze_motion` · `detect_onsets` · `suggest_thumbnail` · `make_proxy` · `render_edl` · `remove_silence` · `trim` · `clip_section` · `change_speed` · `concat_media` · `fade_video` · `extract_audio` · `extract_frame` · `normalize_loudness` · `burn_captions`
 
 `analyze_timeline` is the planning call: one audio decode and one scaled video decode. The `rough_cut` prompt walks a client through probe → timeline → edit decision list → render.
 
