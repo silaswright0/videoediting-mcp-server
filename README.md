@@ -1,3 +1,4 @@
+[![M8ven Score](https://m8ven.ai/badge/mcp/silaswright0-videoediting-mcp-server-fqz0jx?v=90c0b329370c03e3034a3ee8c31f0bd3)](https://m8ven.ai/mcp/silaswright0-videoediting-mcp-server-fqz0jx?s=readme)
 # video-edit
 
 A local [MCP](https://modelcontextprotocol.io) server for video editing. FFmpeg decodes and encodes. Measurements are classical signal processing, so the server needs no API key and does not call a hosted model.
